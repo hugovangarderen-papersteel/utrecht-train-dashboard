@@ -1,0 +1,16 @@
+{
+  "name": "utrecht-train-dashboard-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Express proxy for the NS API (keeps NS_KEY secret, avoids browser CORS)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch-path=. --watch-path=../.env index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2"
+  }
+}
