@@ -7,13 +7,16 @@ import { formatTime } from '../format.js';
 // ===========================================================================
 // 3D model of Utrecht Centraal at its REAL scale: 16 platform tracks across 8
 // island platforms, with the station's actual (gapped) spoor numbering and 4
-// terminal "kopsporen". A multi-span barrel-vault train shed covers the hall.
-// Trains differ by NS type and are driven by the live departures/arrivals feed.
+// terminal "kopsporen".
+//
+// Trains are placed on the PHYSICAL track that matches their real `actualTrack`
+// (spoor), and the animation runs on the REAL TIMETABLE: a departing train
+// waits at the platform and pulls out exactly at its actual departure time;
+// arrivals roll in at their actual arrival time. So what you see on the model
+// matches the wall clock and the boards.
 // ===========================================================================
 
 // ---- Real Utrecht Centraal layout -----------------------------------------
-// 8 island platforms, each serving two tracks. Track numbers have real gaps
-// (no 6, 10, 13, 16, 17). Tracks 1/2 and 20/21 are the terminal bay platforms.
 const PLATFORMS = [
   { tracks: [1, 2] },
   { tracks: [3, 4] },
@@ -27,15 +30,20 @@ const PLATFORMS = [
 const TERMINAL = new Set([1, 2, 20, 21]); // kopsporen (reverse out)
 
 const ISLAND_SPACING = 9;
-const TRACK_OFFSET = 2.6; // track on each side of an island platform
-const HALL_LEN = 94; // platforms / shed length along Z
-const ARRIVE_DIST = 46; // spawn / vanish distance
-const COLUMN_TOP = 7.5; // height the roof springs from
-const VAULT_RISE = 5.5; // arch height above the columns
+const TRACK_OFFSET = 2.6;
+const HALL_LEN = 94;
+const ARRIVE_DIST = 46;
+const COLUMN_TOP = 7.5;
+const VAULT_RISE = 5.5;
+
+// ---- Animation timing (milliseconds of real wall-clock) -------------------
+const ARRIVE_MS = 5000; // slide-in duration
+const DEPART_MS = 6000; // slide-out duration
+const WAIT_MAX_MS = 6 * 60 * 1000; // show a departure at most 6 min before it leaves
+const ARR_DWELL_MS = 60 * 1000; // how long an arrival lingers after pulling in
 
 const platformX = (i) => (i - (PLATFORMS.length - 1) / 2) * ISLAND_SPACING;
 
-// Flatten into per-track definitions (real number, side, terminal, flow, role).
 const TRACKDEFS = (() => {
   const defs = [];
   let slot = 0;
@@ -49,7 +57,6 @@ const TRACKDEFS = (() => {
         number: num,
         terminal,
         flow: terminal ? 1 : slot % 2 === 0 ? 1 : -1,
-        kind: slot % 2 === 0 ? 'departures' : 'arrivals',
         slot,
       });
       slot++;
@@ -57,15 +64,16 @@ const TRACKDEFS = (() => {
   });
   return defs;
 })();
+const MODEL_TRACKS = new Set(TRACKDEFS.map((d) => d.number));
 
 // ---- Train design specs per NS train category ------------------------------
 const TYPE_SPECS = {
-  IC: { body: '#ffd21e', stripe: '#1b4ea0', roof: '#e8eef5', cars: 4, carLen: 5.2, nose: 'round', label: 'Intercity' },
-  ICD: { body: '#ffd21e', stripe: '#d2122e', roof: '#e8eef5', cars: 5, carLen: 5.4, nose: 'sleek', label: 'Intercity Direct' },
-  SPR: { body: '#ffd21e', stripe: '#1b4ea0', roof: '#cfd8e3', cars: 3, carLen: 4.4, nose: 'box', label: 'Sprinter' },
-  ICE: { body: '#f3f5f8', stripe: '#e2001a', roof: '#dfe6ee', cars: 5, carLen: 5.6, nose: 'point', label: 'ICE International' },
+  IC: { body: '#ffd21e', stripe: '#1b4ea0', roof: '#e8eef5', cars: 4, carLen: 5.2, nose: 'round' },
+  ICD: { body: '#ffd21e', stripe: '#d2122e', roof: '#e8eef5', cars: 5, carLen: 5.4, nose: 'sleek' },
+  SPR: { body: '#ffd21e', stripe: '#1b4ea0', roof: '#cfd8e3', cars: 3, carLen: 4.4, nose: 'box' },
+  ICE: { body: '#f3f5f8', stripe: '#e2001a', roof: '#dfe6ee', cars: 5, carLen: 5.6, nose: 'point' },
 };
-const DEFAULT_SPEC = { body: '#c9d2dc', stripe: '#2a3340', roof: '#dfe6ee', cars: 4, carLen: 5.0, nose: 'round', label: 'Train' };
+const DEFAULT_SPEC = { body: '#c9d2dc', stripe: '#2a3340', roof: '#dfe6ee', cars: 4, carLen: 5.0, nose: 'round' };
 const specFor = (cat) => TYPE_SPECS[cat] || DEFAULT_SPEC;
 
 // ---- A single carriage -----------------------------------------------------
@@ -78,22 +86,18 @@ function Carriage({ length, spec, lead }) {
       <RoundedBox args={[w, h, length]} radius={0.3} smoothness={4} position={[0, yBase, 0]} castShadow>
         <meshStandardMaterial color={spec.body} metalness={0.25} roughness={0.45} />
       </RoundedBox>
-      {/* window band */}
       <mesh position={[0, yBase + 0.42, 0]}>
         <boxGeometry args={[w + 0.06, 0.66, length * 0.86]} />
         <meshStandardMaterial color="#0b1018" metalness={0.6} roughness={0.15} emissive="#0a1d3a" emissiveIntensity={0.45} />
       </mesh>
-      {/* accent stripe */}
       <mesh position={[0, yBase - 0.18, 0]}>
         <boxGeometry args={[w + 0.05, 0.24, length * 0.95]} />
         <meshStandardMaterial color={spec.stripe} metalness={0.3} roughness={0.5} />
       </mesh>
-      {/* roof cap */}
       <mesh position={[0, yBase + h / 2 - 0.06, 0]}>
         <boxGeometry args={[w * 0.78, 0.2, length * 0.96]} />
         <meshStandardMaterial color={spec.roof} metalness={0.2} roughness={0.7} />
       </mesh>
-      {/* bogies */}
       {[length * 0.3, -length * 0.3].map((z, i) => (
         <mesh key={i} position={[0, 0.4, z]}>
           <boxGeometry args={[w * 0.92, 0.5, 1.2]} />
@@ -157,106 +161,121 @@ function TrainBody({ spec }) {
 
 const easeOut = (p) => 1 - (1 - p) * (1 - p);
 const easeIn = (p) => p * p;
+const lerp = THREE.MathUtils.lerp;
 
-// ---- One animated train tied to a real track ------------------------------
-function AnimatedTrain({ def, listRef }) {
-  const { x: trackX, number, terminal, flow, kind, slot } = def;
+// ---- The timetable-driven occupant resolver for one track -----------------
+// Given the track's sorted departure/arrival events and the current time,
+// decide what (if anything) is on the track and where it is along Z.
+function resolveOccupant(now, events, inZ, outZ) {
+  const deps = events?.deps || [];
+  const arrs = events?.arrs || [];
+
+  // 1) Departures take priority — a train waits, then leaves on time.
+  for (let i = 0; i < deps.length; i++) {
+    const tDep = deps[i].t;
+    if (now >= tDep + DEPART_MS) continue; // already gone
+    if (now >= tDep) {
+      const p = (now - tDep) / DEPART_MS; // leaving exactly at its real time
+      return { visible: true, z: lerp(0, outZ, easeIn(p)), data: deps[i].data, status: 'Departing', phaseKey: 'dep-go' };
+    }
+    // Not yet departed. Show it waiting from when it became "next" (previous
+    // train cleared) but no earlier than WAIT_MAX before its departure.
+    const becameNext = i > 0 ? deps[i - 1].t + DEPART_MS : -Infinity;
+    const waitStart = Math.max(becameNext, tDep - WAIT_MAX_MS);
+    if (now >= waitStart) {
+      if (now < waitStart + ARRIVE_MS) {
+        const p = (now - waitStart) / ARRIVE_MS;
+        return { visible: true, z: lerp(inZ, 0, easeOut(p)), data: deps[i].data, status: 'Arriving', phaseKey: 'dep-in' };
+      }
+      const mins = Math.max(0, Math.ceil((tDep - now) / 60000));
+      return {
+        visible: true,
+        z: 0,
+        data: deps[i].data,
+        status: mins > 0 ? `Departs in ${mins} min` : 'Departing',
+        phaseKey: `dep-wait-${mins}`,
+      };
+    }
+    break; // this departure isn't due to show yet → let an arrival fill the gap
+  }
+
+  // 2) Arrivals fill the gaps, rolling in at their real arrival time.
+  for (let i = 0; i < arrs.length; i++) {
+    const tArr = arrs[i].t;
+    if (now >= tArr + ARR_DWELL_MS) continue;
+    if (now >= tArr - ARRIVE_MS) {
+      if (now < tArr) {
+        const p = (now - (tArr - ARRIVE_MS)) / ARRIVE_MS;
+        return { visible: true, z: lerp(inZ, 0, easeOut(p)), data: arrs[i].data, status: 'Arriving', arrival: true, phaseKey: 'arr-in' };
+      }
+      return { visible: true, z: 0, data: arrs[i].data, status: 'Arrived', arrival: true, phaseKey: 'arr-dwell' };
+    }
+    break;
+  }
+
+  return { visible: false, z: 0, data: null, phaseKey: 'empty' };
+}
+
+// ---- One track's animated train -------------------------------------------
+function AnimatedTrain({ def, events }) {
   const group = useRef();
-  const dwell = 12 + (slot % 5) * 3;
-  const phases = useMemo(() => {
-    const arrive = 4.5;
-    const depart = 5.5;
-    const gap = 3;
-    return { arrive, dwell, depart, gap, total: arrive + dwell + depart + gap };
-  }, [dwell]);
-  const offset = slot * 3.1; // spread the 16 trains across the cycle
+  const evRef = useRef(events);
+  evRef.current = events;
 
-  const lastCycle = useRef(-1);
-  const lastPhase = useRef('');
-  const hadData = useRef(false);
-  const [train, setTrain] = useState(null);
-  const [phaseLabel, setPhaseLabel] = useState('At platform');
+  const inZ = -ARRIVE_DIST;
+  const outZ = def.terminal ? -ARRIVE_DIST : ARRIVE_DIST;
+  const yaw = def.terminal ? 0 : def.flow > 0 ? 0 : Math.PI;
 
-  const pickTrain = (cycle) => {
-    const list = listRef.current || [];
-    if (!list.length) return null;
-    return list[(slot + cycle * TRACKDEFS.length) % list.length];
-  };
+  const lastKey = useRef('');
+  const [view, setView] = useState({ data: null, status: '', arrival: false });
 
-  useFrame(({ clock }) => {
+  useFrame(() => {
     if (!group.current) return;
-    const t = clock.getElapsedTime() + offset;
-    const cycle = Math.floor(t / phases.total);
-    const local = t % phases.total;
-
-    let z = 0;
-    let phase;
-    if (local < phases.arrive) {
-      const p = easeOut(local / phases.arrive);
-      // terminal trains always enter from the open (−Z) end toward the buffer.
-      z = terminal
-        ? THREE.MathUtils.lerp(-ARRIVE_DIST, 0, p)
-        : THREE.MathUtils.lerp(-flow * ARRIVE_DIST, 0, p);
-      phase = kind === 'arrivals' ? 'Arriving' : 'Boarding';
-    } else if (local < phases.arrive + phases.dwell) {
-      z = 0;
-      phase = 'At platform';
-    } else if (local < phases.arrive + phases.dwell + phases.depart) {
-      const p = easeIn((local - phases.arrive - phases.dwell) / phases.depart);
-      // terminal trains reverse back out the same (−Z) end.
-      z = terminal
-        ? THREE.MathUtils.lerp(0, -ARRIVE_DIST, p)
-        : THREE.MathUtils.lerp(0, flow * ARRIVE_DIST, p);
-      phase = 'Departing';
-    } else {
-      phase = 'gap';
-    }
-
-    group.current.visible = phase !== 'gap';
-    group.current.position.z = z;
-
-    const dataNow = (listRef.current || []).length > 0;
-    if (cycle !== lastCycle.current || (dataNow && !hadData.current)) {
-      lastCycle.current = cycle;
-      hadData.current = dataNow;
-      setTrain(pickTrain(cycle));
-    }
-    if (phase !== lastPhase.current) {
-      lastPhase.current = phase;
-      if (phase !== 'gap') setPhaseLabel(phase);
+    const r = resolveOccupant(Date.now(), evRef.current, inZ, outZ);
+    group.current.visible = r.visible;
+    group.current.position.z = r.z;
+    if (r.phaseKey !== lastKey.current) {
+      lastKey.current = r.phaseKey;
+      setView({ data: r.data, status: r.status || '', arrival: Boolean(r.arrival) });
     }
   });
 
+  const train = view.data;
   const spec = specFor(train?.category);
-  const dirWord = kind === 'arrivals' ? 'From' : 'To';
-  // terminal trains face the buffer (+Z); through trains face their flow.
-  const yaw = terminal ? 0 : flow > 0 ? 0 : Math.PI;
+  const dirWord = view.arrival ? 'From' : 'To';
+  const statusClass = /Departing/.test(view.status)
+    ? 'go'
+    : /Arriv/.test(view.status)
+      ? 'in'
+      : 'idle';
 
   return (
-    <group position={[trackX, 0, 0]} rotation={[0, yaw, 0]}>
-      <group ref={group}>
+    <group position={[def.x, 0, 0]} rotation={[0, yaw, 0]}>
+      <group ref={group} visible={false}>
         <TrainBody spec={spec} />
-        <Html position={[0, 4.6, 0]} center distanceFactor={30} style={{ pointerEvents: 'none' }} zIndexRange={[20, 0]}>
-          <div className={`t3d-card${train?.cancelled ? ' t3d-card--cancel' : ''}`}>
-            <div className="t3d-card__top">
-              <span className="t3d-type" style={{ background: spec.body, color: '#16202b' }}>
-                {train?.category || 'IC'}
-              </span>
-              <span className={`t3d-status t3d-status--${lastPhase.current === 'Departing' ? 'go' : lastPhase.current === 'Arriving' ? 'in' : 'idle'}`}>
-                {train?.cancelled ? 'cancelled' : phaseLabel}
-              </span>
+        {train && (
+          <Html position={[0, 4.6, 0]} center distanceFactor={30} style={{ pointerEvents: 'none' }} zIndexRange={[20, 0]}>
+            <div className={`t3d-card${train.cancelled ? ' t3d-card--cancel' : ''}`}>
+              <div className="t3d-card__top">
+                <span className="t3d-type" style={{ background: spec.body, color: '#16202b' }}>
+                  {train.category || 'IC'}
+                </span>
+                <span className={`t3d-status t3d-status--${statusClass}`}>
+                  {train.cancelled ? 'cancelled' : view.status}
+                </span>
+              </div>
+              <div className="t3d-dest">
+                <span className="t3d-dir">{dirWord}</span>
+                {train.place || '—'}
+              </div>
+              <div className="t3d-meta">
+                <span className="t3d-time">{formatTime(train.plannedDateTime)}</span>
+                {train.delayMinutes > 0 && !train.cancelled && <span className="t3d-delay">+{train.delayMinutes}</span>}
+                <span className="t3d-track">spoor {def.number}</span>
+              </div>
             </div>
-            <div className="t3d-dest">
-              <span className="t3d-dir">{dirWord}</span>
-              {train?.place || '—'}
-            </div>
-            <div className="t3d-meta">
-              <span className="t3d-time">{formatTime(train?.plannedDateTime)}</span>
-              {train?.delayMinutes > 0 && !train?.cancelled && <span className="t3d-delay">+{train.delayMinutes}</span>}
-              <span className="t3d-track">spoor {number}</span>
-            </div>
-          </div>
-        </Html>
+          </Html>
+        )}
       </group>
     </group>
   );
@@ -286,7 +305,6 @@ function Track({ def }) {
   );
 }
 
-// ---- An island platform with the real spoor numbers -----------------------
 function Platform({ x, tracks }) {
   return (
     <group position={[x, 0, 0]}>
@@ -300,7 +318,6 @@ function Platform({ x, tracks }) {
           <meshStandardMaterial color="#ffd21e" emissive="#5a4400" emissiveIntensity={0.3} />
         </mesh>
       ))}
-      {/* spoor signs at both ends of the platform */}
       {[-HALL_LEN / 2 + 4, HALL_LEN / 2 - 4].map((z, i) => (
         <Html key={i} position={[0, 1.5, z]} center distanceFactor={34} style={{ pointerEvents: 'none' }}>
           <div className="t3d-platform">
@@ -314,7 +331,6 @@ function Platform({ x, tracks }) {
   );
 }
 
-// ---- Parabolic barrel-vault arch rib --------------------------------------
 function VaultArch({ cx, z, span, segs = 11 }) {
   const segments = useMemo(() => {
     const half = span / 2;
@@ -323,15 +339,13 @@ function VaultArch({ cx, z, span, segs = 11 }) {
     for (let i = 0; i < segs; i++) {
       const lx0 = -half + (span * i) / segs;
       const lx1 = -half + (span * (i + 1)) / segs;
-      const x0 = lx0;
       const y0 = y(lx0);
-      const x1 = lx1;
       const y1 = y(lx1);
       out.push({
-        mx: (x0 + x1) / 2,
+        mx: (lx0 + lx1) / 2,
         my: (y0 + y1) / 2,
-        len: Math.hypot(x1 - x0, y1 - y0) + 0.06,
-        ang: Math.atan2(y1 - y0, x1 - x0),
+        len: Math.hypot(lx1 - lx0, y1 - y0) + 0.06,
+        ang: Math.atan2(y1 - y0, lx1 - lx0),
         key: i,
       });
     }
@@ -349,10 +363,9 @@ function VaultArch({ cx, z, span, segs = 11 }) {
   );
 }
 
-// Multi-span shed: each vault spans two island platforms; columns at valleys.
 function Roof() {
   const { vaults, columnXs, ribZs } = useMemo(() => {
-    const span = ISLAND_SPACING * 2; // a vault covers two islands
+    const span = ISLAND_SPACING * 2;
     const vCenters = [];
     for (let i = 0; i < PLATFORMS.length; i += 2) {
       vCenters.push((platformX(i) + platformX(i + 1)) / 2);
@@ -365,10 +378,7 @@ function Roof() {
 
   return (
     <group>
-      {vaults.map((v) =>
-        ribZs.map((z) => <VaultArch key={`${v.cx}-${z}`} cx={v.cx} z={z} span={v.span} />)
-      )}
-      {/* longitudinal ridge + eave purlins per vault */}
+      {vaults.map((v) => ribZs.map((z) => <VaultArch key={`${v.cx}-${z}`} cx={v.cx} z={z} span={v.span} />))}
       {vaults.flatMap((v) =>
         [0, 0.55, -0.55].map((f, i) => (
           <mesh key={`${v.cx}-p${i}`} position={[v.cx + (v.span / 2) * f, COLUMN_TOP + VAULT_RISE * (1 - f * f), 0]}>
@@ -377,24 +387,44 @@ function Roof() {
           </mesh>
         ))
       )}
-      {/* support columns down the valleys, repeated along the hall */}
       {columnXs.flatMap((cx) =>
-        ribZs.filter((_, i) => i % 2 === 0).map((z) => (
-          <mesh key={`${cx}-${z}`} position={[cx, COLUMN_TOP / 2, z]}>
-            <boxGeometry args={[0.5, COLUMN_TOP, 0.5]} />
-            <meshStandardMaterial color="#3a424e" metalness={0.6} roughness={0.5} />
-          </mesh>
-        ))
+        ribZs
+          .filter((_, i) => i % 2 === 0)
+          .map((z) => (
+            <mesh key={`${cx}-${z}`} position={[cx, COLUMN_TOP / 2, z]}>
+              <boxGeometry args={[0.5, COLUMN_TOP, 0.5]} />
+              <meshStandardMaterial color="#3a424e" metalness={0.6} roughness={0.5} />
+            </mesh>
+          ))
       )}
     </group>
   );
 }
 
 function StationScene({ departures, arrivals }) {
-  const depRef = useRef(departures);
-  const arrRef = useRef(arrivals);
-  depRef.current = departures;
-  arrRef.current = arrivals;
+  // Group the live feeds by physical spoor number and sort by real time, so
+  // each track gets its own timetable. Recomputed only when the data changes.
+  const byTrack = useMemo(() => {
+    const m = new Map();
+    TRACKDEFS.forEach((d) => m.set(d.number, { deps: [], arrs: [] }));
+    const add = (list, key) => {
+      (list || []).forEach((t) => {
+        if (t.cancelled) return; // cancelled trains don't run
+        const n = parseInt(t.actualTrack, 10);
+        if (!MODEL_TRACKS.has(n)) return;
+        const ms = Date.parse(t.actualDateTime || t.plannedDateTime);
+        if (!Number.isFinite(ms)) return;
+        m.get(n)[key].push({ t: ms, data: t });
+      });
+    };
+    add(departures, 'deps');
+    add(arrivals, 'arrs');
+    m.forEach((v) => {
+      v.deps.sort((a, b) => a.t - b.t);
+      v.arrs.sort((a, b) => a.t - b.t);
+    });
+    return m;
+  }, [departures, arrivals]);
 
   return (
     <>
@@ -432,7 +462,7 @@ function StationScene({ departures, arrivals }) {
       <Roof />
 
       {TRACKDEFS.map((def) => (
-        <AnimatedTrain key={def.number} def={def} listRef={def.kind === 'arrivals' ? arrRef : depRef} />
+        <AnimatedTrain key={def.number} def={def} events={byTrack.get(def.number)} />
       ))}
 
       <OrbitControls

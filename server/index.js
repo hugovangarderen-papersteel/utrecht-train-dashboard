@@ -90,6 +90,12 @@ function logShapeOnce(key, sample) {
 // Defensive normalizers. NS occasionally renames/omits fields, so every access
 // is optional-chained with sensible fallbacks.
 // ---------------------------------------------------------------------------
+// NS returns offsets like "+0200"; normalize to ISO "+02:00" so every browser's
+// Date parser accepts it (the 3D scene depends on parsing these reliably).
+function isoFix(s) {
+  return typeof s === 'string' ? s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2') : s;
+}
+
 function minutesBetween(planned, actual) {
   if (!planned || !actual) return 0;
   const p = Date.parse(planned);
@@ -109,8 +115,8 @@ function normalizeStop(item, kind) {
     operator: product?.operatorName ?? '',
     // departures carry `direction` (destination); arrivals carry `origin`.
     place: kind === 'arrivals' ? (item?.origin ?? item?.direction ?? '') : (item?.direction ?? ''),
-    plannedDateTime: planned,
-    actualDateTime: actual,
+    plannedDateTime: isoFix(planned),
+    actualDateTime: isoFix(actual),
     delayMinutes: minutesBetween(planned, actual),
     plannedTrack: item?.plannedTrack ?? null,
     actualTrack: item?.actualTrack ?? item?.plannedTrack ?? null,
